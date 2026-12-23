@@ -42,6 +42,8 @@ data class TitleDetails(
     val cast: List<Person>,
     /** Recommended titles (title, year), to match against the catalogue. */
     val similar: List<Pair<String, Int?>>,
+    /** Large artwork for the pause screen, textless first. */
+    val backdrops: List<String> = emptyList(),
     /** Trailers and clips on YouTube, trailers first. */
     val videos: List<Video> = emptyList(),
     /** Season number → poster (series). */
@@ -176,9 +178,11 @@ class Artwork(
                 val results = search(true)?.takeIf { it.isNotEmpty() } ?: (if (year != null) search(false) else null)
                 (results?.firstOrNull() as? JsonObject)?.get("id")?.let { (it as? JsonPrimitive)?.content }
             } ?: return@runCatching null
-            val extra = if (type == "movie") "credits,release_dates,recommendations,videos" else "aggregate_credits,content_ratings,recommendations,videos"
+            val extra = if (type == "movie") "credits,release_dates,recommendations,videos,images" else "aggregate_credits,content_ratings,recommendations,videos,images"
             val url = "$apiBase/$type/$id".toHttpUrl().newBuilder().withKey(key)
-                .addQueryParameter("append_to_response", extra).build()
+                .addQueryParameter("append_to_response", extra)
+                // Backdrops without text first, then English ones.
+                .addQueryParameter("include_image_language", "null,en").build()
             val o = getJson(url.toString(), key) ?: return@runCatching null
             parseDetails(o, type)
         }.getOrNull()?.also { detailsCache[cacheKey] = it }
@@ -249,7 +253,12 @@ class Artwork(
             val n = se.s("season_number")?.toIntOrNull() ?: return@mapNotNull null
             se.s("poster_path")?.let { n to "https://image.tmdb.org/t/p/w342$it" }
         }.toMap()
+        val backdrops = ((o["images"] as? JsonObject)?.arr("backdrops").orEmpty()
+            .sortedBy { if (it.s("iso_639_1") == null) 0 else 1 }
+            .mapNotNull { it.s("file_path") } + listOfNotNull(o.s("backdrop_path")))
+            .distinct().take(10).map { "https://image.tmdb.org/t/p/w1280$it" }
         return TitleDetails(
+            backdrops = backdrops,
             videos = videos,
             seasonPosters = seasonPosters,
             id = o.s("id"),

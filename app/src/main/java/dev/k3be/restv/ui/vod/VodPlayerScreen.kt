@@ -202,6 +202,8 @@ fun VodPlayerScreen(
     var panelKind by remember { mutableStateOf("subs") }
     var subLang by remember { mutableStateOf<String?>(null) }
     var bar by remember { mutableIntStateOf(-1) }
+    /** The pause screen: shown after 20 s paused with nothing else open. */
+    var saver by remember { mutableStateOf(false) }
 
     // ---- Versions, intro, credits
     var intro by remember(item.seriesId) { mutableStateOf(if (isEpisode) app.prefs.intro(item.seriesId) else null) }
@@ -474,8 +476,17 @@ fun VodPlayerScreen(
 
     var lastBack by remember { mutableLongStateOf(0L) }
     var exitHint by remember { mutableStateOf(false) }
+    // Paused and left alone for 20 s: the artwork slideshow takes over the still frame.
+    LaunchedEffect(wantsPlay, overlayToken, panelOpen, error) {
+        saver = false
+        if (wantsPlay || panelOpen || error != null) return@LaunchedEffect
+        delay(20_000)
+        saver = true
+    }
+
     fun handleBack() {
         when {
+            saver -> { saver = false; overlayToken++ }
             panelOpen -> panelOpen = false
             bar >= 0 -> bar = -1
             showSkipIntro -> introDismissed = true
@@ -530,6 +541,13 @@ fun VodPlayerScreen(
             .focusable()
             .onKeyEvent { ev ->
                 if (panelOpen || ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                // Any button on the pause screen brings the player back (play/pause also plays).
+                if (saver) {
+                    saver = false
+                    overlayToken++
+                    if (ev.key == Key.MediaPlayPause || ev.key == Key.MediaPlay) player.play()
+                    return@onKeyEvent true
+                }
                 val repeat = ev.nativeKeyEvent.repeatCount
                 // The bottom bar has focus: Left/Right move along it, OK presses, Up leaves it.
                 if (bar >= 0) {
@@ -798,6 +816,19 @@ fun VodPlayerScreen(
                     )
                 }
             }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = saver,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(1_200)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)),
+        ) {
+            PauseScreen(
+                kind = item.kind, seriesId = item.seriesId, itemId = item.id,
+                title = item.title, subtitle = item.subtitle?.split(" · ")?.take(2)?.joinToString(" · ")?.takeIf { isEpisode },
+                fallbackImage = item.image,
+                positionText = clock(position) + if (duration > 0) " of " + clock(duration) else "",
+            )
         }
 
         notice?.let { Toast(it, Modifier.align(Alignment.TopCenter).padding(top = S.safeY)) }
