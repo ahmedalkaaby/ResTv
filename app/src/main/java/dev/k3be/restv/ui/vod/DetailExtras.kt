@@ -67,7 +67,7 @@ fun rememberSimilar(loginId: Long, kind: String, selfKey: String?, details: Titl
             val found = app.db.vod().moviesByKeys(loginId, keys).groupBy { it.titleKey }
             keys.mapNotNull { k ->
                 val list = found[k] ?: return@mapNotNull null
-                val m = VodNaming.pickVersion(list, { VodNaming.source(it.rawName) }, { it.quality })
+                val m = VodNaming.pickVersion(list, { VodNaming.source(it.rawName) }, { it.quality }, { it.rawName })
                 VodCard("movie", m.streamId, m.name, m.year, m.poster, m.rating, m.quality, source = VodNaming.source(m.rawName))
             }
         } else {

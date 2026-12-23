@@ -26,6 +26,8 @@ data class MovieInfo(
     val poster: String?,
     val ext: String?,
     val tmdbId: String? = null,
+    /** The provider's analysis of the file: resolution, HDR, sound. */
+    val probe: Probe? = null,
 )
 
 data class Episode(
@@ -86,6 +88,7 @@ class VodRepo(
             poster = info.str("movie_image") ?: info.str("cover_big"),
             ext = data?.str("container_extension"),
             tmdbId = info.str("tmdb_id") ?: info.str("tmdb"),
+            probe = runCatching { Probe.parse(info) }.getOrNull(),
         )
         synchronized(movieCache) { movieCache[id] = m }
         return m

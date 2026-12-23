@@ -54,6 +54,8 @@ import dev.k3be.restv.Session
 import dev.k3be.restv.data.Episode
 import dev.k3be.restv.data.MovieInfo
 import dev.k3be.restv.data.Naming
+import dev.k3be.restv.data.MediaSpec
+import dev.k3be.restv.data.MediaSpecs
 import dev.k3be.restv.data.VodNaming
 import dev.k3be.restv.data.SeriesInfo
 import dev.k3be.restv.data.db.MovieEntity
@@ -72,6 +74,7 @@ import dev.k3be.restv.ui.components.remoteClickable
 import dev.k3be.restv.ui.theme.C
 import dev.k3be.restv.ui.theme.S
 import dev.k3be.restv.ui.theme.T
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /** The title's logo when there is one, otherwise its name in large type. */
@@ -91,6 +94,20 @@ fun chipLabel(raw: String, categoryName: String?, quality: Int): String {
         ?: categoryName?.let { Naming.split(it).name.trim() }?.takeIf { it.isNotBlank() }?.take(14) ?: "Standard"
     val q = Naming.qualityLabel(quality)
     return if (q != null) "$src · $q" else src
+}
+
+/** " · DV · Atmos" for a chip: only what sets a copy apart. */
+fun chipExtras(sp: MediaSpec): String =
+    listOfNotNull(sp.hdr?.let { if (it == "Dolby Vision") "DV" else it }, if (sp.atmos) "Atmos" else null, if (sp.english == true && sp.multiAudio) "EN audio" else null)
+        .joinToString("") { " · $it" }
+
+fun movieSpec(v: MovieEntity, cats: Map<String, String>, probes: Map<Long, dev.k3be.restv.data.Probe?>): MediaSpec =
+    MediaSpecs.merge(MediaSpecs.fromName(v.rawName, cats[v.categoryId], v.quality), probes[v.streamId])
+
+/** The copy worth playing: best picture and sound, then the usual language order. */
+fun bestMovieVersion(versions: List<MovieEntity>, cats: Map<String, String>, probes: Map<Long, dev.k3be.restv.data.Probe?>): MovieEntity {
+    val top = versions.maxOf { movieSpec(it, cats, probes).score }
+    return VodNaming.pickVersion(versions.filter { movieSpec(it, cats, probes).score == top }, { VodNaming.source(it.rawName, cats[it.categoryId]) }, { it.quality })
 }
 
 /** The versions of a title as a row of glass chips; the one that plays is white-edged with a check. */
@@ -193,6 +210,10 @@ fun MovieDetailScreen(
     var movie by remember { mutableStateOf<MovieEntity?>(null) }
     var versions by remember { mutableStateOf<List<MovieEntity>>(emptyList()) }
     var chosen by remember { mutableStateOf(id) }
+    /** True once you picked a version (now or before): the app then never switches it for you. */
+    var userPicked by remember { mutableStateOf(false) }
+    /** The provider's file analysis of each version, as it arrives. */
+    var probes by remember { mutableStateOf<Map<Long, dev.k3be.restv.data.Probe?>>(emptyMap()) }
     var info by remember { mutableStateOf<MovieInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var cats by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -206,9 +227,22 @@ fun MovieDetailScreen(
             .filter { it.year == null || m.year == null || it.year == m.year }
             .sortedWith(compareByDescending<MovieEntity> { it.quality }.thenBy { it.streamId })
         // The version picked last time wins over whichever copy the poster pointed at.
-        chosen = app.prefs.chosenVersion("movie", m.titleKey)?.takeIf { c -> versions.any { it.streamId == c } }
-            ?: VodNaming.pickVersion(versions.ifEmpty { listOf(m) }, { VodNaming.source(it.rawName, cats[it.categoryId]) }, { it.quality }).streamId
+        val saved = app.prefs.chosenVersion("movie", m.titleKey)?.takeIf { c -> versions.any { it.streamId == c } }
+        userPicked = saved != null
+        chosen = saved ?: bestMovieVersion(versions.ifEmpty { listOf(m) }, cats, emptyMap()).streamId
         movie = m
+    }
+    // Read what the provider knows about each copy's picture and sound, then (unless you chose
+    // one yourself) play the best: 4K HDR with English sound beats 4K SDR, any English beats none.
+    LaunchedEffect(versions) {
+        if (versions.size < 2) return@LaunchedEffect
+        val found = kotlinx.coroutines.coroutineScope {
+            versions.take(8).map { v ->
+                async { v.streamId to runCatching { app.vod.movieInfo(session.login, v.streamId).probe }.getOrNull() }
+            }.map { it.await() }.toMap()
+        }
+        probes = found
+        if (!userPicked) chosen = bestMovieVersion(versions, cats, found).streamId
     }
     LaunchedEffect(chosen) {
         info = null
@@ -223,6 +257,9 @@ fun MovieDetailScreen(
 
     val m = movie ?: return
     val current = versions.firstOrNull { it.streamId == chosen } ?: m
+    fun spec(v: MovieEntity) = movieSpec(v, cats, probes)
+    // Best first, so the row reads from the copy worth watching.
+    val ranked = versions.sortedByDescending { spec(it).score }
     val i = info
     fun play(fromStart: Boolean) {
         app.prefs.setChosenVersion("movie", m.titleKey, current.streamId)
@@ -257,7 +294,14 @@ fun MovieDetailScreen(
                         (i?.rating ?: m.rating)?.let { "★ %.1f".format(it) },
                     )
                     Txt(meta.joinToString("  ·  "), T.label, color = C.inkMuted)
-                    if (current.quality == 3) Badge("4K", BadgeKind.Uhd)
+                }
+                // What this copy is: 4K · Dolby Vision · Atmos · English audio.
+                val tags = spec(current).let { sp -> MediaSpecs.merge(sp, i?.probe.takeIf { probes[current.streamId] == null }) }.tags()
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    tags.forEach { t ->
+                        val strong = t == "4K" || t == "Atmos" || t.startsWith("HDR") || t == "Dolby Vision" || t == "HLG"
+                        Badge(t, if (strong) BadgeKind.Uhd else BadgeKind.Outline)
+                    }
                 }
                 Txt(i?.plot ?: if (error != null) "Couldn't load the details: $error" else "", T.bodyLg, color = C.inkMuted, maxLines = 3)
                 details?.tagline?.let { Txt(it, T.caption, color = C.inkFaint, maxLines = 1) }
@@ -282,9 +326,14 @@ fun MovieDetailScreen(
                 }
                 // The copy that plays: one press on a chip switches language or quality.
                 if (versions.size > 1) VersionChips(
-                    versions.map { v -> VersionOption(v.streamId, chipLabel(v.rawName, cats[v.categoryId], v.quality), versionDetail(v.rawName, v.quality, v.ext, cats[v.categoryId])) },
+                    ranked.map { v ->
+                        val sp = spec(v)
+                        VersionOption(v.streamId, chipLabel(v.rawName, cats[v.categoryId], sp.quality) + chipExtras(sp),
+                            versionDetail(v.rawName, sp.quality, v.ext, cats[v.categoryId]))
+                    },
                     current = current.streamId,
                 ) { o ->
+                    userPicked = true
                     chosen = o.id
                     app.prefs.setChosenVersion("movie", m.titleKey, o.id)
                     toast = "Now playing: ${o.detail}"
@@ -304,9 +353,10 @@ fun MovieDetailScreen(
         }
         }
         if (picking) VersionPicker(
-            options = versions.map { v -> VersionOption(v.streamId, versionTitle(v.rawName, cats[v.categoryId]), versionDetail(v.rawName, v.quality, v.ext, cats[v.categoryId])) },
+            options = ranked.map { v -> VersionOption(v.streamId, versionTitle(v.rawName, cats[v.categoryId]), spec(v).tags().joinToString("  ·  ") + (v.ext?.let { "  ·  ${it.uppercase()}" } ?: "")) },
             current = chosen,
             onPick = { o ->
+                userPicked = true
                 chosen = o.id
                 app.prefs.setChosenVersion("movie", m.titleKey, o.id)
                 picking = false
@@ -453,7 +503,10 @@ private fun SeriesDetailBody(
             // Other versions of this show (EN, AR, AR SUBS…): one press switches.
             if (versions.size > 1) Box(Modifier.padding(start = S.safeX)) {
                 VersionChips(
-                    versions.map { v -> VersionOption(v.seriesId, chipLabel(v.rawName, cats[v.categoryId], 0), versionTitle(v.rawName, cats[v.categoryId])) },
+                    versions.sortedByDescending { MediaSpecs.fromName(it.rawName, cats[it.categoryId], Naming.quality(it.rawName)).score }.map { v ->
+                        val sp = MediaSpecs.fromName(v.rawName, cats[v.categoryId], Naming.quality(v.rawName))
+                        VersionOption(v.seriesId, chipLabel(v.rawName, cats[v.categoryId], sp.quality) + chipExtras(sp), versionTitle(v.rawName, cats[v.categoryId]))
+                    },
                     current = id,
                 ) { o ->
                     s?.let { app.prefs.setChosenVersion("series", it.titleKey, o.id) }

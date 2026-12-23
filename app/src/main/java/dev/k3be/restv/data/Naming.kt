@@ -209,8 +209,14 @@ object VodNaming {
      * - otherwise Arabic subtitles, then anything.
      * Within the same language, the best picture wins.
      */
-    fun <T> pickVersion(items: List<T>, source: (T) -> String?, quality: (T) -> Int): T {
+    fun <T> pickVersion(items: List<T>, source: (T) -> String?, quality: (T) -> Int, raw: ((T) -> String)? = null): T {
         if (items.size == 1) return items.first()
+        // With names: the best picture and sound wins (see MediaSpec.score), language as tie-break.
+        if (raw != null) {
+            val best = items.maxOf { MediaSpecs.fromName(raw(it), null, quality(it)).score }
+            val top = items.filter { MediaSpecs.fromName(raw(it), null, quality(it)).score == best }
+            return pickVersion(top, source, quality, null)
+        }
         fun lang(t: T) = source(t)?.substringBefore(' ')?.uppercase()
         fun subs(t: T) = source(t)?.contains("SUB") == true
         val hasEn = items.any { lang(it) == "EN" && !subs(it) }
