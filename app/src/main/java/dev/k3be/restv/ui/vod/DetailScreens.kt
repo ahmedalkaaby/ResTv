@@ -461,7 +461,10 @@ private fun SeriesDetailBody(
                 }
             }
             if (i != null && i.seasons.isNotEmpty()) {
-                Txt("Seasons", T.title, modifier = Modifier.padding(start = S.safeX, top = 6.dp))
+                Row(Modifier.padding(start = S.safeX, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Txt("Seasons", T.title)
+                    Txt("   OK to switch season", T.caption, color = C.inkFaint)
+                }
                 LazyRow(contentPadding = PaddingValues(horizontal = S.safeX, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(i.seasons.size) { k ->
                         val se = i.seasons[k]
@@ -472,7 +475,7 @@ private fun SeriesDetailBody(
                             selected = se.number == season,
                             done = done,
                             total = se.episodes.size,
-                            onFocus = { season = se.number },
+                            onSelect = { season = se.number },
                         )
                     }
                 }

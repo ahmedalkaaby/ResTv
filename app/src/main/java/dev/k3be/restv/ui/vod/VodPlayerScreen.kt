@@ -116,7 +116,7 @@ internal data class BarItem(val icon: androidx.compose.ui.graphics.vector.ImageV
 /**
  * Movies and episodes: resumes where you stopped and saves every 5 s, seeks with Left/Right
  * (faster when held), Arabic subtitles from the file or SubDL with timing control, other versions,
- * and Skip intro / Next episode that learn each show's intro and credits from what you do.
+ * Skip intro that learns each show's intro, and Next episode at the real end of an episode.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -210,6 +210,8 @@ fun VodPlayerScreen(
     var nextPrompt by remember { mutableStateOf(false) }
     var nextDismissed by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
+    /** How long this episode has actually played since it opened; the prompt waits for 30 s of it. */
+    var playedMs by remember { mutableLongStateOf(0L) }
 
     // Saves run on the app's scope: the screen's scope is already cancelled when Back closes it.
     fun save() {
@@ -277,7 +279,12 @@ fun VodPlayerScreen(
 
     // Load each item; resume where it stopped unless asked to start over.
     LaunchedEffect(index, item.id) {
+        // Forget everything about the last episode first, or its position (near its end) makes
+        // this one look finished and the next-episode prompt fires again straight away.
         ended = false
+        position = 0L
+        duration = 0L
+        playedMs = 0L
         error = null
         retries = 0
         nextPrompt = false
@@ -371,6 +378,7 @@ fun VodPlayerScreen(
         while (isActive) {
             position = player.currentPosition
             if (player.duration > 0) duration = player.duration
+            if (player.isPlaying) playedMs += 500
             if (++tick % 10 == 0 && player.isPlaying) save()
             delay(500)
         }
@@ -398,18 +406,26 @@ fun VodPlayerScreen(
         segs = app.segments.get(tmdb, item.season.takeIf { isEpisode }, item.episode.takeIf { isEpisode }, duration)
     }
 
-    // Next episode: offered when the credits start (TheIntroDB, else learned per show, 40 s until it knows), plays after 5 s.
-    val credits = if (isEpisode) app.prefs.credits(item.seriesId) else 0L
+    // Next episode: offered only at the real end. TheIntroDB's credits start is used when it is
+    // in the last 4 minutes (anything earlier is a bad entry); otherwise the last 25 seconds, or
+    // when the episode ends. Never in the first 30 s of playing an episode.
     val creditsStart = segs.firstOrNull { it.kind == "credits" }?.start
-    LaunchedEffect(position, ended) {
+        ?.takeIf { duration > 0 && it > duration / 2 && duration - it <= 4 * 60_000 }
+    LaunchedEffect(position, ended, duration) {
         if (!hasNext || nextPrompt) return@LaunchedEffect
-        val inCredits = duration > 0 && position > duration / 2 &&
-            (if (creditsStart != null) position >= creditsStart else duration - position <= credits)
-        if ((inCredits && !nextDismissed) || ended) nextPrompt = true
+        if (ended) { nextPrompt = true; return@LaunchedEffect }
+        if (playedMs < 30_000 || nextDismissed || duration <= 0 || player.duration <= 0) return@LaunchedEffect
+        val endsAt = creditsStart ?: (duration - 25_000)
+        if (position >= endsAt) nextPrompt = true
     }
     LaunchedEffect(nextPrompt) {
         if (!nextPrompt) return@LaunchedEffect
-        for (n in 5 downTo 1) { countdown = n; delay(1_000) }
+        var n = 10
+        while (n > 0) {
+            countdown = n
+            delay(1_000)
+            if (!panelOpen) n--
+        }
         goNext()
     }
 
@@ -464,10 +480,9 @@ fun VodPlayerScreen(
             bar >= 0 -> bar = -1
             showSkipIntro -> introDismissed = true
             nextPrompt -> {
-                // Keep watching: the credits started later than thought, so next time ask later.
+                // Keep watching: it asks again only when the episode ends.
                 nextPrompt = false
                 nextDismissed = true
-                if (isEpisode && duration > 0) app.prefs.setCredits(item.seriesId, (duration - position) - 10_000)
             }
             // First Back clears the info bar; leaving takes two presses, like live TV.
             overlay && playing -> overlay = false
@@ -490,9 +505,6 @@ fun VodPlayerScreen(
     }
 
     fun nextNow() {
-        // Moving on before the credits we know about teaches when this show's credits begin.
-        val remaining = duration - position
-        if (isEpisode && duration > 0 && remaining in (credits + 1)..(8 * 60_000)) app.prefs.setCredits(item.seriesId, remaining)
         goNext()
     }
 

@@ -122,12 +122,14 @@ fun rememberSeasonMeta(tmdbId: String?, season: Int): Map<Int, EpisodeMeta> {
     return state
 }
 
-/** A season's poster with its name; focusing it shows that season's episodes. */
+/**
+ * A season's poster with its name. Passing over it only highlights it; OK picks that season, so
+ * moving down to the episodes never switches season by accident.
+ */
 @Composable
-fun SeasonPosterCard(name: String, poster: String?, selected: Boolean, done: Int, total: Int, onFocus: () -> Unit) {
+fun SeasonPosterCard(name: String, poster: String?, selected: Boolean, done: Int, total: Int, onSelect: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
-    if (focused) LaunchedEffect(Unit) { onFocus() }
     val (scale, sheen) = rememberCardFocus(focused)
     val shape = RoundedCornerShape(S.radiusMd)
     Column(Modifier.width(92.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -135,7 +137,7 @@ fun SeasonPosterCard(name: String, poster: String?, selected: Boolean, done: Int
             Modifier.size(92.dp, 138.dp).cardFocus(focused, scale, shape, sheen)
                 .background(Brush.linearGradient(listOf(C.bg300, C.bg100)))
                 .border(if (selected && !focused) 2.dp else 0.dp, if (selected && !focused) Color.White.copy(alpha = 0.85f) else Color.Transparent, shape)
-                .remoteClickable(source, onFocus),
+                .remoteClickable(source, onSelect),
             contentAlignment = Alignment.Center,
         ) {
             Txt(name.replace("Season", "S").trim(), T.titleLg, color = C.inkMuted)
@@ -146,6 +148,8 @@ fun SeasonPosterCard(name: String, poster: String?, selected: Boolean, done: Int
             }
         }
         Txt(name, T.caption, color = if (selected || focused) C.ink else C.inkFaint, maxLines = 1)
+        // The picked season keeps a small white bar under its name.
+        Box(Modifier.size(18.dp, 3.dp).background(if (selected) Color.White else Color.Transparent, RoundedCornerShape(50)))
     }
 }
 
